@@ -20,6 +20,7 @@
 #include <linux/crypto.h>
 #include <linux/bitops.h>
 #include <linux/iommu.h>
+#include <linux/iopoll.h>
 
 #include <linux/hwkm.h>
 #include <linux/tme_hwkm_master.h>
@@ -251,14 +252,16 @@ static void qti_hwkm_disable_slave_receive_mode(
 	wmb();
 }
 
-static void qti_hwkm_check_tpkey_status(const struct ice_mmio_data *mmio_data)
+static int qti_hwkm_check_tpkey_status(const struct ice_mmio_data *mmio_data)
 {
-	int val = 0;
+	u32 status;
+	int ret;
 
-	val = qti_hwkm_readl(mmio_data->ice_hwkm_mmio,
-			QTI_HWKM_ICE_RG_TZ_TPKEY_RECEIVE_STATUS, ICE_SLAVE);
+	ret = readl_poll_timeout(mmio_data->ice_hwkm_mmio +
+				 QTI_HWKM_ICE_RG_TZ_TPKEY_RECEIVE_STATUS,
+				 status, (status >> 8) == 1, 10, 100000);
 
-	pr_debug("%s: Tpkey receive status 0x%x\n", __func__, val);
+	return ret;
 }
 
 static int qti_hwkm_set_tpkey(const struct ice_mmio_data *mmio_data)
@@ -275,13 +278,14 @@ static int qti_hwkm_set_tpkey(const struct ice_mmio_data *mmio_data)
 	if (err) {
 		pr_err("%s: Error with Set TP key in master %d\n", __func__,
 							err);
-		return -EINVAL;
+		goto disable_receive;
 	}
 
-	qti_hwkm_check_tpkey_status(mmio_data);
+	err = qti_hwkm_check_tpkey_status(mmio_data);
+disable_receive:
 	qti_hwkm_disable_slave_receive_mode(mmio_data);
 
-	return 0;
+	return err;
 }
 
 int qti_hwkm_init(const struct ice_mmio_data *mmio_data)
