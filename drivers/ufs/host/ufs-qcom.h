@@ -21,6 +21,22 @@
 #endif
 
 #define MAX_UFS_QCOM_HOSTS	2
+enum ufshcd_res {
+	RES_UFS,
+	RES_MCQ,
+	RES_MCQ_SQD,
+	RES_MCQ_SQIS,
+	RES_MCQ_CQD,
+	RES_MCQ_CQIS,
+	RES_MCQ_VS,
+	RES_MAX,
+};
+
+struct ufshcd_res_info {
+	const char *name;
+	struct resource *resource;
+	void __iomem *base;
+};
 #define MAX_U32                 (~(u32)0)
 #define MPHY_TX_FSM_STATE       0x41
 #define MPHY_RX_FSM_STATE       0xC1
@@ -688,7 +704,8 @@ struct ufs_qcom_host {
 	bool is_dev_ref_clk_enabled;
 	struct ufs_hw_version hw_ver;
 #ifdef CONFIG_SCSI_UFS_CRYPTO
-	void __iomem *ice_mmio;
+	struct qcom_ice *ice;
+	bool ice_suspended;
 #endif
 #if (IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER) || IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER_V1))
 	void __iomem *ice_hwkm_mmio;
@@ -706,6 +723,7 @@ struct ufs_qcom_host {
 	struct reset_controller_dev rcdev;
 
 	struct gpio_desc *device_reset;
+	struct ufshcd_res_info res[RES_MAX];
 	int max_hs_gear;
 	int limit_tx_hs_gear;
 	int limit_rx_hs_gear;
@@ -885,8 +903,6 @@ static inline struct ufsf_feature *ufs_qcom_get_ufsf(struct ufs_hba *hba)
 int ufs_qcom_ice_init(struct ufs_qcom_host *host);
 int ufs_qcom_ice_enable(struct ufs_qcom_host *host);
 int ufs_qcom_ice_resume(struct ufs_qcom_host *host);
-int ufs_qcom_ice_program_key(struct ufs_hba *hba,
-			     const union ufs_crypto_cfg_entry *cfg, int slot);
 void ufs_qcom_ice_disable(struct ufs_qcom_host *host);
 void ufs_qcom_ice_debug(struct ufs_qcom_host *host);
 #else
@@ -910,7 +926,6 @@ static inline void ufs_qcom_ice_debug(struct ufs_qcom_host *host)
 {
 	return;
 }
-#define ufs_qcom_ice_program_key NULL
 #endif /* !CONFIG_SCSI_UFS_CRYPTO */
 
 static inline void ufs_qcom_msi_lock_descs(struct ufs_hba *hba)
