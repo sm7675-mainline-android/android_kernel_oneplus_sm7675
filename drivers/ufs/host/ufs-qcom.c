@@ -1902,12 +1902,10 @@ static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 	if (host->dbg_en)
 		trace_ufs_qcom_suspend(dev_name(hba->dev), pm_op, hba->rpm_lvl, hba->spm_lvl,
 				hba->uic_link_state, hba->curr_dev_pwr_mode, err);
-	ufs_qcom_ice_disable(host);
+	if (!err)
+		ufs_qcom_ice_disable(host);
 
 	cancel_dwork_unvote_cpufreq(hba);
-	if (hba->dev_info.wmanufacturerid == UFS_VENDOR_TOSHIBA &&
-	    hba->vreg_info.vcc && !hba->vreg_info.vcc->enabled)
-		usleep_range(5000, 5100);
 	return err;
 }
 
@@ -2651,6 +2649,9 @@ static int ufs_qcom_apply_dev_quirks(struct ufs_hba *hba)
 {
 	unsigned long flags;
 	int err = 0;
+
+	if (hba->dev_info.wmanufacturerid == UFS_VENDOR_TOSHIBA)
+		hba->vcc_off_delay_us = 5000;
 
 	spin_lock_irqsave(hba->host->host_lock, flags);
 	/* Set the rpm auto suspend delay to 3s */
