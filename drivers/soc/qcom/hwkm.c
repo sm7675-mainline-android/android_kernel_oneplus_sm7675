@@ -260,6 +260,7 @@ static int qti_hwkm_check_tpkey_status(const struct ice_mmio_data *mmio_data)
 	ret = readl_poll_timeout(mmio_data->ice_hwkm_mmio +
 				 QTI_HWKM_ICE_RG_TZ_TPKEY_RECEIVE_STATUS,
 				 status, (status >> 8) == 1, 10, 100000);
+	pr_info("HWKM TPKEY receive: status=%#x ret=%d\n", status, ret);
 
 	return ret;
 }

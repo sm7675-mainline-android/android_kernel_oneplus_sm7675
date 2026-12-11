@@ -131,6 +131,10 @@ static int ufs_qcom_ice_keyslot_program(struct blk_crypto_profile *profile,
 	qcom_ice_set_cap_idx(host->ice, cap_idx);
 	err = qcom_ice_program_key(host->ice, slot, key);
 out:
+	dev_info_ratelimited(hba->dev,
+		"ICE keyslot: slot=%u cap=%d size=%u du=%u suspended=%d ret=%d\n",
+		slot, cap_idx, key->size, key->crypto_cfg.data_unit_size,
+		host->ice_suspended, err);
 	ufshcd_release(hba);
 	return err;
 }
