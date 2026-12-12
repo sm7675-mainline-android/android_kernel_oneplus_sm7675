@@ -55,6 +55,7 @@
 #include <ufshcd-priv.h>
 #include <../../../fs/proc/internal.h>
 #include <soc/qcom/socinfo.h>
+#include <soc/qcom/ice.h>
 //#include "../core/ufshcd-priv.h"
 
 extern int ufshcd_query_descriptor_retry(struct ufs_hba *hba,
@@ -6914,8 +6915,23 @@ static void ufs_qcom_update_sdev(void *param, struct scsi_device *sdev)
 /*
  * Refer: common/include/trace/hooks/ufshcd.h for available hooks
  */
+static void ufs_qcom_check_crypto(void *param, struct ufs_hba *hba,
+				  struct request *rq, struct ufshcd_lrb *lrbp,
+				  int *err)
+{
+#ifdef CONFIG_SCSI_UFS_CRYPTO
+	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+
+	if (*err || !(hba->caps & UFSHCD_CAP_CRYPTO) || !host->ice ||
+	    lrbp->crypto_key_slot < 0)
+		return;
+	*err = qcom_ice_check_keyslot(host->ice, lrbp->crypto_key_slot);
+#endif
+}
+
 static void ufs_qcom_register_hooks(void)
 {
+	register_trace_android_vh_ufs_prepare_command(ufs_qcom_check_crypto, NULL);
 	register_trace_android_vh_ufs_send_command(ufs_qcom_hook_send_command,
 						NULL);
 	register_trace_android_vh_ufs_compl_command(
