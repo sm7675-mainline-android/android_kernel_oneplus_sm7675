@@ -104,12 +104,14 @@ int tmecom_process_request(const void *reqbuf, size_t reqsize, void *respbuf,
 		return -ENODEV;
 	}
 
-	if (!reqbuf || !reqsize || (reqsize > MBOX_MAX_MSG_LEN)) {
+	if (!reqbuf || !reqsize ||
+	    reqsize > MBOX_MAX_MSG_LEN - TMECOM_TX_HDR_SIZE) {
 		dev_err(tdev->dev, "invalid reqbuf or reqsize\n");
 		return -EINVAL;
 	}
 
-	if (!respbuf || !respsize || (*respsize > MBOX_MAX_MSG_LEN)) {
+	if (!respbuf || !respsize || !*respsize ||
+	    *respsize > MBOX_MAX_MSG_LEN) {
 		dev_err(tdev->dev, "invalid respbuf or respsize\n");
 		return -EINVAL;
 	}
@@ -137,23 +139,33 @@ int tmecom_process_request(const void *reqbuf, size_t reqsize, void *respbuf,
 	time_left = wait_event_interruptible_timeout(tdev->waitq,
 			tmecom_check_rx_done(tdev), tdev->cl.tx_tout);
 
-	if (!time_left) {
-		dev_err(tdev->dev, "request timed out\n");
-		ret = -ETIMEDOUT;
+	if (time_left <= 0) {
+		if (time_left)
+			dev_err(tdev->dev, "request wait interrupted: %ld\n", time_left);
+		else
+			dev_err(tdev->dev, "request timed out\n");
+		ret = time_left ? time_left : -ETIMEDOUT;
 		goto err_exit;
 	}
 
 	dev_info(tdev->dev, "response received\n");
-
-	pr_debug("tmecom received size = %u\n", tdev->pkt.size);
-	print_hex_dump_bytes("tmecom received bytes : ",
-			DUMP_PREFIX_ADDRESS, tdev->pkt.data, tdev->pkt.size);
 
 	if (tdev->pkt.size <= TMECOM_RX_HDR_SIZE) {
 		dev_err(tdev->dev, "invalid pkt.size received\n");
 		ret = -EPROTO;
 		goto err_exit;
 	}
+	if (tdev->pkt.size > MBOX_MAX_MSG_LEN ||
+	    tdev->pkt.size - TMECOM_RX_HDR_SIZE > *respsize) {
+		dev_err(tdev->dev, "response exceeds buffer: received=%u capacity=%zu\n",
+			tdev->pkt.size, *respsize);
+		ret = -EMSGSIZE;
+		goto err_exit;
+	}
+
+	pr_debug("tmecom received size = %u\n", tdev->pkt.size);
+	print_hex_dump_bytes("tmecom received bytes : ",
+			DUMP_PREFIX_ADDRESS, tdev->pkt.data, tdev->pkt.size);
 
 	*respsize = tmecom_decode(tdev, respbuf);
 
@@ -171,7 +183,7 @@ static ssize_t tmecom_debugfs_write(struct file *file,
 		const char __user *userstr, size_t len, loff_t *pos)
 {
 	int ret = 0;
-	size_t rxlen = 0;
+	size_t rxlen = MBOX_MAX_MSG_LEN;
 	struct tme_ext_err_info *err_info = (struct tme_ext_err_info *)dpkt;
 
 
@@ -187,7 +199,9 @@ static ssize_t tmecom_debugfs_write(struct file *file,
 		return len;
 	}
 
-	tmecom_process_request(dpkt, len, dpkt, &rxlen);
+	ret = tmecom_process_request(dpkt, len, dpkt, &rxlen);
+	if (ret)
+		return ret;
 
 	print_hex_dump_bytes("tmecom decoded bytes : ",
 			DUMP_PREFIX_ADDRESS, dpkt, rxlen);
