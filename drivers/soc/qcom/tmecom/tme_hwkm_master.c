@@ -83,8 +83,8 @@ uint32_t tme_hwkm_master_clearkey(uint32_t key_id,
 	}
 
 	if (response_len != sizeof(*response)) {
-		pr_err("HWKM response failed with invalid length: %u, %u\n",
-				response_len, sizeof(response));
+		pr_err("HWKM response failed with invalid length: %zu, expected %zu\n",
+			response_len, sizeof(*response));
 		ret = -EBADMSG;
 		goto err_exit;
 	}

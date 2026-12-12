@@ -112,7 +112,10 @@ static int qti_handle_set_tpkey(const struct hwkm_cmd *cmd_in,
 			}
 		}
 		pr_err("Err in tme hwkm tpkey call, sts = %d\n", status);
-		print_err_info(&errinfo);
+		if (status > 0) {
+			print_err_info(&errinfo);
+			status = -EIO;
+		}
 	}
 
 ret:
