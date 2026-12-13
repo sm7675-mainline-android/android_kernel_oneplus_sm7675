@@ -830,14 +830,16 @@ static int ufs_qcom_host_reset(struct ufs_hba *hba)
 	}
 
 	reenable_intr = hba->is_irq_enabled;
-	disable_irq(hba->irq);
-	hba->is_irq_enabled = false;
+	if (reenable_intr) {
+		disable_irq(hba->irq);
+		hba->is_irq_enabled = false;
+	}
 
 	ret = reset_control_assert(host->core_reset);
 	if (ret) {
 		dev_err(hba->dev, "%s: core_reset assert failed, err = %d\n",
 				 __func__, ret);
-		goto out;
+		goto restore_irq;
 	}
 
 	/*
@@ -859,8 +861,10 @@ static int ufs_qcom_host_reset(struct ufs_hba *hba)
 	 * so that the ice hardware will be re-initialized properly in the
 	 * later part of the UFS host controller reset.
 	 */
-	ufs_qcom_ice_disable(host);
+	if (!ret)
+		ret = ufs_qcom_ice_disable(host);
 
+restore_irq:
 	if (reenable_intr) {
 		enable_irq(hba->irq);
 		hba->is_irq_enabled = true;
@@ -6113,9 +6117,11 @@ static int ufs_qcom_device_reset(struct ufs_hba *hba)
 
 	/* Reset UFS Host Controller and PHY */
 	ret = ufs_qcom_host_reset(hba);
-	if (ret)
+	if (ret) {
 		dev_warn(hba->dev, "%s: host reset returned %d\n",
 				 __func__, ret);
+		return ret;
+	}
 
 	/* reset gpio is optional */
 	if (!host->device_reset)
