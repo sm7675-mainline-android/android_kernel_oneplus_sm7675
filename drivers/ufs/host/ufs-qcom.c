@@ -1551,8 +1551,10 @@ static int ufs_qcom_enable_vreg(struct device *dev, struct ufs_vreg *vreg)
 		goto out;
 
 	ret = regulator_enable(vreg->reg);
-	if (ret)
+	if (ret) {
+		ufs_qcom_config_vreg(dev, vreg, false);
 		goto out;
+	}
 
 	vreg->enabled = true;
 out:
@@ -1570,11 +1572,11 @@ static int ufs_qcom_disable_vreg(struct device *dev, struct ufs_vreg *vreg)
 	if (ret)
 		goto out;
 
+	vreg->enabled = false;
 	ret = ufs_qcom_config_vreg(dev, vreg, false);
 	if (ret)
 		goto out;
 
-	vreg->enabled = false;
 out:
 	return ret;
 }
@@ -1863,6 +1865,8 @@ static void ufs_qcom_device_reset_ctrl(struct ufs_hba *hba, bool asserted)
 	gpiod_set_value_cansleep(host->device_reset, asserted);
 }
 
+static int ufs_qcom_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op);
+
 static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 	enum ufs_notify_change_status status)
 {
@@ -1888,14 +1892,26 @@ static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 		if (host->vddp_ref_clk && ufs_qcom_is_link_off(hba))
 			err = ufs_qcom_disable_vreg(hba->dev,
 					host->vddp_ref_clk);
-		if (host->vccq_parent && !hba->auto_bkops_enabled)
-			ufs_qcom_disable_vreg(hba->dev, host->vccq_parent);
+		if (!err && host->vccq_parent && !hba->auto_bkops_enabled)
+			err = ufs_qcom_disable_vreg(hba->dev, host->vccq_parent);
 		if (!err)
 			err = ufs_qcom_unvote_qos_all(hba);
 	}
 
-	if (!err && ufs_qcom_is_link_off(hba) && host->device_reset)
+	if (!err)
+		err = ufs_qcom_ice_disable(host);
+	if (err) {
+		int resume_err = ufs_qcom_resume(hba, pm_op);
+
+		if (resume_err) {
+			dev_err(hba->dev, "Suspend rollback failed: suspend=%d resume=%d\n",
+				err, resume_err);
+			if (IS_ENABLED(CONFIG_SCSI_UFS_PANIC_ON_FATAL))
+				panic("UFS suspend rollback failed on %s", dev_name(hba->dev));
+		}
+	} else if (ufs_qcom_is_link_off(hba) && host->device_reset) {
 		ufs_qcom_device_reset_ctrl(hba, true);
+	}
 
 	ufs_qcom_log_str(host, "&,%d,%d,%d,%d,%d,%d\n",
 			pm_op, hba->rpm_lvl, hba->spm_lvl, hba->uic_link_state,
@@ -1903,9 +1919,6 @@ static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 	if (host->dbg_en)
 		trace_ufs_qcom_suspend(dev_name(hba->dev), pm_op, hba->rpm_lvl, hba->spm_lvl,
 				hba->uic_link_state, hba->curr_dev_pwr_mode, err);
-	if (!err)
-		ufs_qcom_ice_disable(host);
-
 	cancel_dwork_unvote_cpufreq(hba);
 	return err;
 }
@@ -1915,27 +1928,36 @@ static int ufs_qcom_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	// unsigned long flags;
 	int err;
+	bool ref_was_enabled = host->vddp_ref_clk && host->vddp_ref_clk->enabled;
+	bool parent_was_enabled = host->vccq_parent && host->vccq_parent->enabled;
+	bool lanes_were_enabled = host->is_lane_clks_enabled;
 #if defined(CONFIG_UFSFEATURE)
 	struct ufsf_feature *ufsf = ufs_qcom_get_ufsf(hba);
-
-	if (hba->dev_quirks & UFS_DEVICE_QUIRK_SAMSUNG_QLC) {
-		schedule_work(&ufsf->resume_work);
-	}
 #endif
 	if (host->vddp_ref_clk && (hba->rpm_lvl > UFS_PM_LVL_3 ||
-				   hba->spm_lvl > UFS_PM_LVL_3))
-		ufs_qcom_enable_vreg(hba->dev,
-				      host->vddp_ref_clk);
+				   hba->spm_lvl > UFS_PM_LVL_3)) {
+		err = ufs_qcom_enable_vreg(hba->dev, host->vddp_ref_clk);
+		if (err)
+			goto out;
+	}
 
-	if (host->vccq_parent)
-		ufs_qcom_enable_vreg(hba->dev, host->vccq_parent);
+	if (host->vccq_parent) {
+		err = ufs_qcom_enable_vreg(hba->dev, host->vccq_parent);
+		if (err)
+			goto disable_ref;
+	}
 
 	err = ufs_qcom_enable_lane_clks(host);
 	if (err)
-		return err;
+		goto disable_parent;
 	err = ufs_qcom_ice_resume(host);
 	if (err)
-		return err;
+		goto disable_lanes;
+
+#if defined(CONFIG_UFSFEATURE)
+	if (hba->dev_quirks & UFS_DEVICE_QUIRK_SAMSUNG_QLC)
+		schedule_work(&ufsf->resume_work);
+#endif
 
 	/*
 	 * For targets with Auto-Hibernate disabled, resume with 5ms
@@ -1969,6 +1991,19 @@ static int ufs_qcom_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 			msecs_to_jiffies(UFS_QCOM_LOAD_MON_DLY_MS));
 	}
 	return 0;
+
+disable_lanes:
+	if (!lanes_were_enabled)
+		ufs_qcom_disable_lane_clks(host);
+disable_parent:
+	if (host->vccq_parent && !parent_was_enabled)
+		ufs_qcom_disable_vreg(hba->dev, host->vccq_parent);
+disable_ref:
+	if (host->vddp_ref_clk && !ref_was_enabled)
+		ufs_qcom_disable_vreg(hba->dev, host->vddp_ref_clk);
+out:
+	dev_err(hba->dev, "UFS resume failed before link access: %d\n", err);
+	return err;
 }
 
 static int ufs_qcom_get_bus_vote(struct ufs_qcom_host *host,
@@ -2837,6 +2872,10 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	int err = 0;
 	struct phy *phy;
+	bool lanes_were_enabled;
+	bool ref_was_enabled;
+	bool unipro_was_enabled;
+	int restore_err;
 	u32 mode;
 
 	/*
@@ -2848,10 +2887,15 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
 		return 0;
 
 	phy =  host->generic_phy;
+	lanes_were_enabled = host->is_lane_clks_enabled;
+	ref_was_enabled = host->ref_clki->enabled;
+	unipro_was_enabled = host->core_unipro_clki->enabled;
 	switch (status) {
 	case PRE_CHANGE:
 		if (on) {
 			err = ufs_qcom_set_bus_vote(hba, true);
+			if (err)
+				return err;
 			if (ufs_qcom_is_link_hibern8(hba)) {
 				err = ufs_qcom_enable_lane_clks(host);
 				if (err) {
@@ -2869,6 +2913,8 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
 				else
 					dev_err(hba->dev, "%s: Fail dev-ref-clk enabled, ret=%d\n",
 						__func__, err);
+				if (err)
+					goto disable_lanes;
 			}
 
 			if (!host->core_unipro_clki->enabled) {
@@ -2878,23 +2924,29 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
 				else
 					dev_err(hba->dev, "%s: Fail core-unipro-clk enabled, ret=%d\n",
 						__func__, err);
+				if (err)
+					goto disable_ref;
 			}
 		} else {
 			if (!ufs_qcom_is_link_active(hba)) {
 				ufs_qcom_wait_for_cq_hp_update(hba);
-				clk_disable_unprepare(host->core_unipro_clki->clk);
-				host->core_unipro_clki->enabled = on;
+				if (unipro_was_enabled) {
+					clk_disable_unprepare(host->core_unipro_clki->clk);
+					host->core_unipro_clki->enabled = false;
+				}
 
 				err = ufs_qcom_phy_power_off(hba);
 				if (err) {
 					dev_err(hba->dev, "%s: phy power off failed, ret=%d\n",
 						__func__, err);
-					return err;
+					goto restore_unipro;
 				}
 				ufs_qcom_dev_ref_clk_ctrl(host, false);
 
-				clk_disable_unprepare(host->ref_clki->clk);
-				host->ref_clki->enabled = on;
+				if (host->ref_clki->enabled) {
+					clk_disable_unprepare(host->ref_clki->clk);
+					host->ref_clki->enabled = false;
+				}
 			}
 		}
 		break;
@@ -2937,6 +2989,27 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
 	if (host->dbg_en)
 		trace_ufs_qcom_setup_clocks(dev_name(hba->dev), status, on, err);
 
+	return err;
+
+disable_ref:
+	if (!ref_was_enabled) {
+		clk_disable_unprepare(host->ref_clki->clk);
+		host->ref_clki->enabled = false;
+	}
+disable_lanes:
+	if (!lanes_were_enabled)
+		ufs_qcom_disable_lane_clks(host);
+	return err;
+
+restore_unipro:
+	if (unipro_was_enabled) {
+		restore_err = clk_prepare_enable(host->core_unipro_clki->clk);
+		if (!restore_err)
+			host->core_unipro_clki->enabled = true;
+		else if (IS_ENABLED(CONFIG_SCSI_UFS_PANIC_ON_FATAL))
+			panic("UFS UniPro clock rollback failed on %s: %d",
+			      dev_name(hba->dev), restore_err);
+	}
 	return err;
 }
 
@@ -4839,6 +4912,8 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 
 	err = ufs_qcom_parse_reg_info(host, "qcom,vddp-ref-clk",
 				      &host->vddp_ref_clk);
+	if (err && err != -ENODEV)
+		goto out_variant_clear;
 
 	err = phy_init(host->generic_phy);
 	if (err) {
@@ -4859,6 +4934,8 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 
 	err = ufs_qcom_parse_reg_info(host, "qcom,vccq-parent",
 				      &host->vccq_parent);
+	if (err && err != -ENODEV)
+		goto out_disable_vddp;
 	if (host->vccq_parent) {
 		err = ufs_qcom_enable_vreg(dev, host->vccq_parent);
 		if (err) {
@@ -4874,6 +4951,10 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 			host->core_unipro_clki = clki;
 		} else if (!strcmp(clki->name, "ref_clk"))
 			host->ref_clki = clki;
+	}
+	if (!host->core_unipro_clki || !host->ref_clki) {
+		err = dev_err_probe(dev, -EINVAL, "Missing UniPro or reference clock\n");
+		goto out_disable_vccq_parent;
 	}
 
 	err = ufs_qcom_init_lane_clks(host);
@@ -4899,9 +4980,11 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 
 	err = ufs_qcom_ice_init(host);
 	if (err)
-		goto out_variant_clear;
+		goto out_disable_vccq_parent;
 
-	ufs_qcom_set_bus_vote(hba, true);
+	err = ufs_qcom_set_bus_vote(hba, true);
+	if (err)
+		goto out_disable_vccq_parent;
 	/* enable the device ref clock for HS mode*/
 	if (ufshcd_is_hs_mode(&hba->pwr_info))
 		ufs_qcom_dev_ref_clk_ctrl(host, true);

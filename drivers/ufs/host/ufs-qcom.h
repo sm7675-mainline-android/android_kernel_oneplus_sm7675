@@ -903,7 +903,7 @@ static inline struct ufsf_feature *ufs_qcom_get_ufsf(struct ufs_hba *hba)
 int ufs_qcom_ice_init(struct ufs_qcom_host *host);
 int ufs_qcom_ice_enable(struct ufs_qcom_host *host);
 int ufs_qcom_ice_resume(struct ufs_qcom_host *host);
-void ufs_qcom_ice_disable(struct ufs_qcom_host *host);
+int ufs_qcom_ice_disable(struct ufs_qcom_host *host);
 void ufs_qcom_ice_debug(struct ufs_qcom_host *host);
 #else
 static inline int ufs_qcom_ice_init(struct ufs_qcom_host *host)
@@ -918,9 +918,9 @@ static inline int ufs_qcom_ice_resume(struct ufs_qcom_host *host)
 {
 	return 0;
 }
-static inline void ufs_qcom_ice_disable(struct ufs_qcom_host *host)
+static inline int ufs_qcom_ice_disable(struct ufs_qcom_host *host)
 {
-	return;
+	return 0;
 }
 static inline void ufs_qcom_ice_debug(struct ufs_qcom_host *host)
 {

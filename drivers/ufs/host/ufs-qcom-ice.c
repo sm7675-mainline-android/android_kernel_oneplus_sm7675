@@ -216,9 +216,9 @@ int ufs_qcom_ice_enable(struct ufs_qcom_host *host)
 	return qcom_ice_enable(host->ice);
 }
 
-void ufs_qcom_ice_disable(struct ufs_qcom_host *host)
+int ufs_qcom_ice_disable(struct ufs_qcom_host *host)
 {
-	ufs_qcom_ice_suspend(host);
+	return ufs_qcom_ice_suspend(host);
 }
 
 void ufs_qcom_ice_debug(struct ufs_qcom_host *host)
